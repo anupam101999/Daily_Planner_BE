@@ -7,10 +7,6 @@ export async function getAdminBatches(_request, response, next) {
   try {
     response.json({ batches: await getBatches() });
   } catch (error) {
-    if (error?.code === "23505") {
-      response.status(409).json({ error: "Another asset already uses this symbol and exchange for the same owner", code: "DUPLICATE_ASSET_SYMBOL" });
-      return;
-    }
     next(error);
   }
 }
@@ -119,12 +115,22 @@ export async function updateAdminQuoteAsset(request, response, next) {
     const row = result.rows[0];
     response.json({ asset: { ...row, lastPrice: row.lastPrice == null ? null : Number(row.lastPrice) } });
   } catch (error) {
+    if (error?.code === "23505") {
+      response.status(409).json({ error: "Another asset already uses this symbol and exchange for the same owner", code: "DUPLICATE_ASSET_SYMBOL" });
+      return;
+    }
     next(error);
   }
 }
 
 function cleanText(value, fallback = "") {
   return String(value ?? fallback ?? "").trim();
+}
+
+function singleSqlStatement(value) {
+  const sql = String(value || "").trim();
+  if (/;(?!\s*$)/.test(sql)) throw badAdminRequest("Run one SQL statement at a time");
+  return sql.replace(/;+\s*$/, "").trim();
 }
 
 export async function getAdminDatabaseTables(_request, response, next) {
@@ -231,9 +237,8 @@ export async function deleteAdminDatabaseRow(request, response, next) {
 
 export async function runAdminDatabaseQuery(request, response, next) {
   try {
-    const sql = String(request.body?.sql || "").trim();
+    const sql = singleSqlStatement(request.body?.sql);
     if (!sql) throw badAdminRequest("Enter a SQL statement");
-    if (sql.includes(";")) throw badAdminRequest("Run one SQL statement at a time");
     const result = await pool.query(sql);
     response.json({ rowCount: result.rowCount, rows: result.rows, fields: result.fields?.map((field) => field.name) || [] });
   } catch (error) {
