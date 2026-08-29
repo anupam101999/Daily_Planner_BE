@@ -141,22 +141,26 @@ export async function getAnalyticsFeature(request, response, next) {
     const portfolio = await loadPortfolio(request.dailyUserId);
     const holdings = buildHoldings(portfolio.assets, portfolio.transactions);
     const analytics = buildAnalytics(holdings, portfolio.transactions);
-    const benchmarkResult = await getNiftyBenchmark(periodWindow.period, periodWindow.startDate, periodWindow.endDate)
+    const snapshotStartDate = await loadFirstPortfolioSnapshotDate(request.dailyUserId);
+    const effectiveStartDate = snapshotStartDate && snapshotStartDate > periodWindow.startDate ? snapshotStartDate : periodWindow.startDate;
+    const benchmarkResult = await getNiftyBenchmark(periodWindow.period, effectiveStartDate, periodWindow.endDate)
       .then((benchmark) => ({ ok: true, benchmark }))
       .catch((error) => ({ ok: false, error }));
     const benchmark = benchmarkResult.ok ? benchmarkResult.benchmark : unavailableBenchmark(periodWindow.period, benchmarkResult.error);
     const startPrices = new Map();
-    const periodPerformance = buildPeriodPerformance(holdings, portfolio.transactions, startPrices, periodWindow.startDate, periodWindow.endDate);
-    const startingProfit = await loadStartingPortfolioProfit(request.dailyUserId, periodWindow.startDate);
+    const periodPerformance = buildPeriodPerformance(holdings, portfolio.transactions, startPrices, effectiveStartDate, periodWindow.endDate);
+    const startingProfit = await loadStartingPortfolioProfit(request.dailyUserId, effectiveStartDate);
     const profitChange = buildProfitChange(startingProfit, analytics);
     const portfolioReturnPercent = profitChange.returnPercent;
     const benchmarkReturnPercent = benchmark.returnPercent;
     const alphaPercent = Number.isFinite(portfolioReturnPercent) && Number.isFinite(benchmarkReturnPercent) ? portfolioReturnPercent - benchmarkReturnPercent : null;
+    const investmentProfitTrend = await loadInvestmentProfitTrend(request.dailyUserId, effectiveStartDate, periodWindow.endDate, analytics);
 
     response.json({
       period: periodWindow.period,
-      periodStart: periodWindow.startDate,
+      periodStart: effectiveStartDate,
       periodEnd: periodWindow.endDate,
+      defaultStartDate: snapshotStartDate || effectiveStartDate,
       summary: {
         currentValue: analytics.currentValue,
         investedValue: analytics.investedValue,
@@ -197,6 +201,7 @@ export async function getAnalyticsFeature(request, response, next) {
       allocation: analytics.allocation,
       sectors: analytics.sectors,
       sold: analytics.sold,
+      investmentProfitTrend,
       refreshedAt: new Date().toISOString(),
     });
   } catch (error) {
@@ -977,6 +982,50 @@ async function loadStartingPortfolioProfit(userId, startDate) {
     realizedProfit: Number(row.realizedProfit || 0),
     unrealizedProfit: Number(row.unrealizedProfit || 0),
   };
+}
+
+async function loadFirstPortfolioSnapshotDate(userId) {
+  const result = await pool.query(
+    `select min(snapshot_date)::text as "snapshotDate"
+       from fin_portfolio_snapshot
+      where user_id = $1`,
+    [userId],
+  );
+  return result.rows[0]?.snapshotDate || "";
+}
+
+async function loadInvestmentProfitTrend(userId, startDate, endDate, currentAnalytics) {
+  const result = await pool.query(
+    `select distinct on (snapshot_date)
+            snapshot_date::text as "date",
+            current_value as "portfolioValue",
+            total_profit as "totalProfit",
+            realized_profit as "realizedProfit",
+            unrealized_profit as "unrealizedProfit"
+       from fin_portfolio_snapshot
+      where user_id = $1 and snapshot_date between $2 and $3
+      order by snapshot_date,
+               case snapshot_type when 'daily' then 1 when 'weekly' then 2 when 'monthly' then 3 else 4 end,
+               captured_at desc`,
+    [userId, startDate, endDate],
+  );
+  const points = result.rows.map((row) => ({
+    date: row.date,
+    portfolioValue: Number(row.portfolioValue || 0),
+    totalProfit: Number(row.totalProfit || 0),
+    realizedProfit: Number(row.realizedProfit || 0),
+    unrealizedProfit: Number(row.unrealizedProfit || 0),
+  }));
+  if (!points.some((point) => point.date === endDate)) {
+    points.push({
+      date: endDate,
+      portfolioValue: currentAnalytics.currentValue,
+      totalProfit: currentAnalytics.totalProfit,
+      realizedProfit: currentAnalytics.realizedProfit,
+      unrealizedProfit: currentAnalytics.unrealizedProfit,
+    });
+  }
+  return points;
 }
 
 function quantityBeforeDate(rows, date) {
