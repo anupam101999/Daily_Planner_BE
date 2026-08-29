@@ -7,6 +7,10 @@ export async function getAdminBatches(_request, response, next) {
   try {
     response.json({ batches: await getBatches() });
   } catch (error) {
+    if (error?.code === "23505") {
+      response.status(409).json({ error: "Another asset already uses this symbol and exchange for the same owner", code: "DUPLICATE_ASSET_SYMBOL" });
+      return;
+    }
     next(error);
   }
 }
@@ -64,24 +68,63 @@ export async function getAdminQuoteAssets(_request, response, next) {
 
 export async function updateAdminQuoteAsset(request, response, next) {
   try {
-    const result = await pool.query(
-      `
-        update fin_asset
-           set skip_quote_sync = $2, updated_at = now()
-         where id = $1
-         returning id::text, user_id::text as "userId", name, symbol, exchange, sector, skip_quote_sync as "skipQuoteSync", last_price as "lastPrice", last_price_at as "lastPriceAt"
-      `,
-      [request.params.assetId, request.body?.skipQuoteSync === true],
-    );
-    if (!result.rowCount) {
+    const existing = await pool.query("select * from fin_asset where id = $1", [request.params.assetId]);
+    if (!existing.rowCount) {
       response.status(404).json({ error: "Finance asset not found" });
       return;
     }
+    const current = existing.rows[0];
+    const name = cleanText(request.body?.name, current.name);
+    const symbol = cleanText(request.body?.symbol, current.symbol).toUpperCase();
+    const exchange = cleanText(request.body?.exchange, current.exchange).toUpperCase();
+    const sector = cleanText(request.body?.sector, current.sector);
+    const skipQuoteSync = request.body?.skipQuoteSync == null ? current.skip_quote_sync : request.body.skipQuoteSync === true;
+    const lastPrice = request.body?.lastPrice === "" || request.body?.lastPrice == null ? null : Number(request.body.lastPrice);
+    if (!name) {
+      response.status(400).json({ error: "Asset name is required", code: "INVALID_ASSET_NAME" });
+      return;
+    }
+    if (!symbol) {
+      response.status(400).json({ error: "Asset symbol is required", code: "INVALID_ASSET_SYMBOL" });
+      return;
+    }
+    if (!exchange) {
+      response.status(400).json({ error: "Exchange is required", code: "INVALID_ASSET_EXCHANGE" });
+      return;
+    }
+    if (lastPrice != null && (!Number.isFinite(lastPrice) || lastPrice < 0)) {
+      response.status(400).json({ error: "Last price must be a valid positive number", code: "INVALID_LAST_PRICE" });
+      return;
+    }
+    const result = await pool.query(
+      `
+        update fin_asset
+           set name = $2,
+               symbol = $3,
+               exchange = $4,
+               sector = $5,
+               skip_quote_sync = $6,
+               last_price = $7,
+               last_price_at = case
+                 when $7::numeric is null then null
+                 when last_price is distinct from $7::numeric then now()
+                 else last_price_at
+               end,
+               updated_at = now()
+         where id = $1
+         returning id::text, user_id::text as "userId", name, symbol, exchange, sector, skip_quote_sync as "skipQuoteSync", last_price as "lastPrice", last_price_at as "lastPriceAt"
+      `,
+      [request.params.assetId, name, symbol, exchange, sector, skipQuoteSync, lastPrice],
+    );
     const row = result.rows[0];
     response.json({ asset: { ...row, lastPrice: row.lastPrice == null ? null : Number(row.lastPrice) } });
   } catch (error) {
     next(error);
   }
+}
+
+function cleanText(value, fallback = "") {
+  return String(value ?? fallback ?? "").trim();
 }
 
 export async function getAdminDatabaseTables(_request, response, next) {
