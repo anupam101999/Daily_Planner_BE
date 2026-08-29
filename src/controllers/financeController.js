@@ -38,7 +38,9 @@ export async function getFinanceOverview(request, response, next) {
     const holdings = buildHoldings(portfolio.assets, portfolio.transactions);
     const analytics = buildAnalytics(holdings, portfolio.transactions);
     const fiscalYearStart = currentFiscalYearStart();
-    const fiscalYear = buildPeriodPerformance(holdings, portfolio.transactions, new Map(), fiscalYearStart, today());
+    const fiscalYearPerformance = buildPeriodPerformance(holdings, portfolio.transactions, new Map(), fiscalYearStart, today());
+    const fiscalYearBaseline = await loadFiscalYearProfitBaseline(request.dailyUserId, fiscalYearStart, today());
+    const fiscalYearProfitChange = buildProfitChange(fiscalYearBaseline, analytics);
     response.json({
       currentValue: analytics.currentValue,
       investedValue: analytics.investedValue,
@@ -46,10 +48,10 @@ export async function getFinanceOverview(request, response, next) {
       profitPercent: analytics.profitPercent,
       realizedProfit: analytics.realizedProfit,
       unrealizedProfit: analytics.unrealizedProfit,
-      thisFyProfit: fiscalYear.profit,
-      thisFyReturn: fiscalYear.returnPercent,
-      thisFyRealizedProfit: fiscalYear.realizedProfit,
-      thisFyUnrealizedProfit: fiscalYear.unrealizedProfit,
+      thisFyProfit: fiscalYearPerformance.profit,
+      thisFyReturn: fiscalYearPerformance.returnPercent,
+      thisFyRealizedProfit: fiscalYearProfitChange.realizedProfit ?? fiscalYearPerformance.realizedProfit,
+      thisFyUnrealizedProfit: fiscalYearProfitChange.unrealizedProfit ?? fiscalYearPerformance.unrealizedProfit,
       fiscalYearStart,
       holdingCount: analytics.holdingCount,
       soldCount: analytics.soldCount,
@@ -976,6 +978,26 @@ async function loadStartingPortfolioProfit(userId, startDate) {
       order by snapshot_date desc, captured_at desc
       limit 1`,
     [userId, startDate],
+  );
+  if (!result.rowCount) return null;
+  const row = result.rows[0];
+  return {
+    totalProfit: Number(row.totalProfit || 0),
+    realizedProfit: Number(row.realizedProfit || 0),
+    unrealizedProfit: Number(row.unrealizedProfit || 0),
+  };
+}
+
+async function loadFiscalYearProfitBaseline(userId, startDate, endDate) {
+  const startingSnapshot = await loadStartingPortfolioProfit(userId, startDate);
+  if (startingSnapshot) return startingSnapshot;
+  const result = await pool.query(
+    `select total_profit as "totalProfit", realized_profit as "realizedProfit", unrealized_profit as "unrealizedProfit"
+       from fin_portfolio_snapshot
+      where user_id = $1 and snapshot_date >= $2 and snapshot_date <= $3
+      order by snapshot_date asc, captured_at asc
+      limit 1`,
+    [userId, startDate, endDate],
   );
   if (!result.rowCount) return null;
   const row = result.rows[0];
