@@ -48,6 +48,8 @@ export async function getFinanceOverview(request, response, next) {
       unrealizedProfit: analytics.unrealizedProfit,
       thisFyProfit: fiscalYear.profit,
       thisFyReturn: fiscalYear.returnPercent,
+      thisFyRealizedProfit: fiscalYear.realizedProfit,
+      thisFyUnrealizedProfit: fiscalYear.unrealizedProfit,
       fiscalYearStart,
       holdingCount: analytics.holdingCount,
       soldCount: analytics.soldCount,
