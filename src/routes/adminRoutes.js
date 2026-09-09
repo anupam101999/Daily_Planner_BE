@@ -23,7 +23,7 @@ router.get("/insights", getAdminInsights);
 router.get("/batches", getAdminBatches);
 router.get("/logs", getAdminLogs);
 router.get("/settings", getAdminSettings);
-router.get("/quote-assets", getAdminQuoteAssets);
+router.get("/quote-assets/:userId", getAdminQuoteAssets);
 router.patch("/quote-assets/:assetId", updateAdminQuoteAsset);
 router.get("/database/tables", getAdminDatabaseTables);
 router.get("/database/tables/:table", getAdminDatabaseTable);

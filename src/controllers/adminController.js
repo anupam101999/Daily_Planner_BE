@@ -32,8 +32,10 @@ export async function updateAdminSettings(request, response, next) {
   }
 }
 
-export async function getAdminQuoteAssets(_request, response, next) {
+export async function getAdminQuoteAssets(request, response, next) {
   try {
+    const { userId } = request.params;
+
     const result = await pool.query(
       `
         select
@@ -51,10 +53,12 @@ export async function getAdminQuoteAssets(_request, response, next) {
         from fin_asset a
         join daily_user u on u.id = a.user_id
         left join fin_transaction t on t.asset_id = a.id and t.user_id = a.user_id
+        where a.user_id = $1
         group by a.id, u.name
         having coalesce(sum(case when t.transaction_type = 'buy' then t.quantity when t.transaction_type = 'sell' then -t.quantity else 0 end), 0) > 0
         order by a.skip_quote_sync desc, a.name asc
       `,
+      [userId],
     );
     response.json({ assets: result.rows.map((row) => ({ ...row, quantity: Number(row.quantity || 0), lastPrice: row.lastPrice == null ? null : Number(row.lastPrice) })) });
   } catch (error) {
