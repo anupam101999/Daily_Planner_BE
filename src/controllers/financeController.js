@@ -458,7 +458,6 @@ export async function sellHolding(request, response, next) {
 }
 
 export async function refreshAllFinanceQuotesForUser(userId) {
-  console.log('Log 1 Test ', DateTime.now());
   const assetResult = await pool.query(
     `with asset_quantities as (
        select asset_id,
@@ -474,7 +473,6 @@ export async function refreshAllFinanceQuotesForUser(userId) {
       order by a.updated_at desc`,
     [userId],
   );
-    console.log('Log 2 Test ', DateTime.now());
   const allAssets = assetResult.rows.filter((row) => Number(row.netQuantity) > 0).map(normalizeAsset).filter((asset) => asset.symbol && asset.exchange);
   const assets = allAssets.filter((asset) => !isOptionsSector(asset));
   const syncAssets = assets.filter((asset) => !asset.skipQuoteSync);
