@@ -8,11 +8,12 @@ export function apiRequestLogger(request, response, next) {
       requestId: request.requestId,
       userId: request.dailyUserId,
       method: request.method,
-      path: request.originalUrl,
+      path: request.path,
       statusCode,
       durationMs: Date.now() - startedAt,
       query: request.query,
       ipAddress: request.ip,
+      userAgent: request.get("user-agent"),
     });
   });
   next();

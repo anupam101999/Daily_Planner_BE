@@ -252,7 +252,7 @@ export async function runAdminDatabaseQuery(request, response, next) {
 
 export async function runAdminBatch(request, response, next) {
   try {
-    const outcome = await runBatch(request.params.batchId, { source: "manual" });
+    const outcome = await runBatch(request.params.batchId, { source: "manual", requestId: request.requestId });
     if (!outcome.found) {
       response.status(404).json({ error: "Batch process not found" });
       return;
@@ -276,7 +276,9 @@ export async function getAdminLogs(request, response, next) {
     const filters = [];
     const values = [];
     const add = (sql, value) => { values.push(value); filters.push(sql.replace("?", `$${values.length}`)); };
-    if (request.query.date) add(source === "batch" ? "started_at::date=?::date" : "created_at::date=?::date", request.query.date);
+    if (request.query.date) add(source === "batch"
+      ? "(started_at at time zone 'Asia/Kolkata')::date=?::date"
+      : "(created_at at time zone 'Asia/Kolkata')::date=?::date", request.query.date);
     if (source === "batch" && request.query.status && request.query.status !== "all") add("run_status=?", request.query.status);
     if (source === "app" && request.query.level && request.query.level !== "all") add("level=?", request.query.level);
     if (request.query.q) {

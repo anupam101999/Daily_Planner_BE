@@ -1,5 +1,6 @@
 import cron from "node-cron";
 import { getBatchSchedules, runBatch } from "./batchService.js";
+import { appLog } from "./appLogService.js";
 
 const timezone = "Asia/Kolkata";
 const scheduledTasks = new Map();
@@ -23,11 +24,15 @@ export async function rescheduleBatch(id, providedSchedules = null) {
 
   const schedules = providedSchedules || await getBatchSchedules();
   const schedule = schedules.get(id);
-  if (!schedule?.enabled) return;
+  if (!schedule?.enabled) {
+    await appLog.info("batch.scheduler_disabled", { batchId: id, message: `Scheduler disabled for ${id}` });
+    return;
+  }
   if (!cron.validate(schedule.cronExpression)) throw new Error("Invalid cron schedule");
 
   scheduledTasks.set(id, cron.schedule(schedule.cronExpression, () => executeScheduledBatch(id), { timezone }));
-  console.log(`[Batch scheduler] ${id}: ${schedule.cronExpression} (${timezone})`);
+  await appLog.info("batch.scheduler_scheduled", { batchId: id, cronExpression: schedule.cronExpression, timezone,
+    message: `Scheduled ${id} with cron ${schedule.cronExpression} (${timezone})` });
 }
 
 export function validateCronExpression(value) {
@@ -37,8 +42,8 @@ export function validateCronExpression(value) {
 async function executeScheduledBatch(id) {
   try {
     const outcome = await runBatch(id, { source: "scheduled" });
-    if (outcome.accepted) console.log(`[Batch scheduler] ${id} completed`);
+    if (!outcome.accepted) await appLog.warn("batch.scheduler_skipped", { batchId: id, message: `Scheduled ${id} skipped because it is already running` });
   } catch (error) {
-    console.error(`[Batch scheduler] ${id} failed`, error);
+    await appLog.error("batch.scheduler_failed", { batchId: id, message: error.message, stack: error.stack });
   }
 }

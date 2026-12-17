@@ -74,6 +74,8 @@ DB_POOL_MAX=5
 DB_CONNECTION_TIMEOUT_MS=5000
 ```
 
+The NSE quote provider uses the Node.js `impers` client to send Chrome-impersonated requests and reuse its cookie session.
+
 Do not set `PORT`; Render provides it automatically. After deployment, verify the API at:
 
 ```text

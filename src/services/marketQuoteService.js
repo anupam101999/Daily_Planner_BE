@@ -1,16 +1,20 @@
+import { Session } from "impers";
+
 const quoteCache = new Map();
 const quoteCacheMs = Number(process.env.FIN_QUOTE_CACHE_MS || 60_000);
 const quoteRequestDelayMs = Number(process.env.FIN_QUOTE_REQUEST_DELAY_MS || 850);
 const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126 Safari/537.36";
+let nseSession;
+let nseBootstrapped = false;
+let nseBootstrapPromise;
 
-let nseCookie = "";
-let nseCookieAt = 0;
-
-export async function getMarketFinanceQuotes(tickers, provider = "nse") {
+export async function getMarketFinanceQuotes(tickers, provider = "nse", { onProgress } = {}) {
   const source = normalizeProvider(provider);
   const quotes = [];
 
-  for (const ticker of tickers) {
+  for (const [index, ticker] of tickers.entries()) {
+    const startedAt = Date.now();
+    await onProgress?.({ phase: "started", index: index + 1, total: tickers.length, ticker, provider: source });
     let quote;
     try {
       quote = await getMarketFinanceQuote(ticker.symbol, ticker.exchange, source, { name: ticker.name });
@@ -24,6 +28,18 @@ export async function getMarketFinanceQuotes(tickers, provider = "nse") {
       };
     }
     quotes.push(quote);
+    await onProgress?.({
+      phase: quote?.price ? "completed" : "failed",
+      index: index + 1,
+      total: tickers.length,
+      ticker,
+      provider: source,
+      durationMs: Date.now() - startedAt,
+      price: quote?.price,
+      quoteSource: quote?.source,
+      fallbackReason: quote?.fallbackReason,
+      error: quote?.error,
+    });
     if (quoteRequestDelayMs > 0) await delay(quoteRequestDelayMs);
   }
 
@@ -79,28 +95,18 @@ async function getQuoteWithFallbacks(symbol, exchange, source, context = {}) {
 
 async function getNseFinanceQuote(symbol, exchange) {
   if (exchange === "MUTF_IN") throw new Error(`NSE quote provider does not support mutual fund exchange ${symbol}:${exchange}`);
-  const page = `https://www.nseindia.com/get-quotes/equity?symbol=${encodeURIComponent(symbol)}`;
-  const cookie = await getNseCookie(page);
-  const url = new URL("https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi");
-  url.search = new URLSearchParams({
-    functionName: "getSymbolData",
-    marketType: "N",
-    series: "EQ",
-    symbol,
-  }).toString();
-  const response = await fetchWithRetry(url, {
-    headers: {
-      "Accept": "*/*",
-      "Accept-Language": "en-US,en;q=0.9",
-      "Referer": page,
-      "User-Agent": userAgent,
-      "X-Requested-With": "XMLHttpRequest",
-      ...(cookie ? { Cookie: cookie } : {}),
-    },
-  }, `NSE quote for ${symbol}`);
-  if (!response.ok) throw new Error(`NSE quote failed for ${symbol}: ${response.status}`);
+  let session = await getNseSession();
+  await bootstrapNseSession(session, symbol);
+  let response = await requestNseQuote(session, symbol);
+  if (response.status === 401 || response.status === 403) {
+    await resetNseSession(session);
+    session = await getNseSession();
+    await bootstrapNseSession(session, symbol);
+    response = await requestNseQuote(session, symbol);
+  }
+  if (response.status < 200 || response.status >= 300) throw new Error(`NSE quote failed for ${symbol}: ${response.status}`);
 
-  const payload = await response.json();
+  const payload = response.json();
   const equity = payload?.equityResponse?.[0];
   if (!equity) throw new Error(`NSE quote response did not include equity data for ${symbol}`);
   const price = Number(equity?.tradeInfo?.lastPrice || equity?.orderBook?.lastPrice || equity?.priceInfo?.lastPrice || equity?.priceInfo?.close || equity?.priceInfo?.previousClose);
@@ -112,9 +118,62 @@ async function getNseFinanceQuote(symbol, exchange) {
     currency: "INR",
     marketTime: equity?.lastUpdateTime || equity?.metaData?.lastUpdateTime || null,
     source: "NSE",
-    url: url.toString(),
+    url: response.url,
     fetchedAt: new Date().toISOString(),
   };
+}
+
+function getNseSession() {
+  if (!nseSession) {
+    nseSession = new Session({
+      impersonate: "chrome",
+      timeout: 15,
+      connectTimeout: 10,
+      headers: { "Accept-Language": "en-US,en;q=0.9" },
+    });
+  }
+  return nseSession;
+}
+
+async function bootstrapNseSession(session, symbol) {
+  if (nseBootstrapped) return;
+  if (!nseBootstrapPromise) {
+    nseBootstrapPromise = (async () => {
+      await session.get("https://www.nseindia.com", {
+        headers: { Accept: "text/html,application/xhtml+xml" },
+      });
+      await session.get(`https://www.nseindia.com/get-quotes/equity?symbol=${encodeURIComponent(symbol)}`, {
+        headers: { Accept: "text/html,application/xhtml+xml" },
+      });
+      nseBootstrapped = true;
+    })();
+  }
+  try {
+    await nseBootstrapPromise;
+  } finally {
+    nseBootstrapPromise = undefined;
+  }
+}
+
+function requestNseQuote(session, symbol) {
+  const url = new URL("https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi");
+  url.search = new URLSearchParams({
+    functionName: "getSymbolData",
+    marketType: "N",
+    series: "EQ",
+    symbol,
+  }).toString();
+  const page = `https://www.nseindia.com/get-quotes/equity?symbol=${encodeURIComponent(symbol)}`;
+  return session.get(url.toString(), {
+    headers: { Accept: "*/*", Referer: page, "X-Requested-With": "XMLHttpRequest" },
+  });
+}
+
+async function resetNseSession(session) {
+  nseSession = undefined;
+  nseBootstrapped = false;
+  nseBootstrapPromise = undefined;
+  await session.close();
 }
 
 async function getGoogleFinanceQuote(symbol, exchange) {
@@ -233,39 +292,6 @@ async function getScreenerFinanceQuote(symbol, exchange) {
     url,
     fetchedAt: new Date().toISOString(),
   };
-}
-
-async function getNseCookie(page) {
-  const headers = {
-    "Accept": "text/html,application/xhtml+xml",
-    "Accept-Language": "en-US,en;q=0.9",
-    "User-Agent": userAgent,
-  };
-  let cookies = nseCookie && Date.now() - nseCookieAt < 15 * 60_000 ? nseCookie : "";
-  if (!cookies) {
-    const homeResponse = await fetchWithRetry("https://www.nseindia.com", { headers }, "NSE home page");
-    cookies = mergeResponseCookies(cookies, homeResponse);
-  }
-  const pageResponse = await fetchWithRetry(page, {
-    headers: { ...headers, ...(cookies ? { Cookie: cookies } : {}) },
-  }, "NSE quote page");
-  cookies = mergeResponseCookies(cookies, pageResponse);
-  nseCookie = cookies;
-  nseCookieAt = Date.now();
-  return nseCookie;
-}
-
-function mergeResponseCookies(current, response) {
-  const cookieHeaders = response.headers.getSetCookie?.()
-    || readSetCookieHeader(response.headers.get("set-cookie"));
-  const cookies = new Map(String(current || "").split(";").map((part) => part.trim()).filter(Boolean)
-    .map((part) => [part.slice(0, part.indexOf("=")), part]));
-  for (const header of cookieHeaders) {
-    const pair = String(header).split(";")[0].trim();
-    const separator = pair.indexOf("=");
-    if (separator > 0) cookies.set(pair.slice(0, separator), pair);
-  }
-  return [...cookies.values()].join("; ");
 }
 
 function readGooglePrice(html) {
@@ -417,11 +443,6 @@ function yahooTicker(symbol, exchange) {
   if (exchange === "BSE" || exchange === "BOM") return `${symbol}.BO`;
   if (exchange === "MUTF_IN") throw new Error(`Yahoo Finance quote provider does not support mutual fund exchange ${symbol}:${exchange}`);
   return symbol;
-}
-
-function readSetCookieHeader(value) {
-  if (!value) return [];
-  return String(value).split(/,(?=\s*[^;,\s]+=)/);
 }
 
 async function fetchWithRetry(url, options, label) {

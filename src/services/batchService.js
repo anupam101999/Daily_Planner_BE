@@ -94,7 +94,7 @@ export async function saveBatchSchedule(id, { cronExpression, enabled }) {
   return { found: true };
 }
 
-export async function runBatch(id, { source = "manual" } = {}) {
+export async function runBatch(id, { source = "manual", requestId = "" } = {}) {
   const batch = batches[id];
   if (!batch) return { found: false };
   if (state.get(id)?.running) return { found: true, accepted: false };
@@ -103,19 +103,24 @@ export async function runBatch(id, { source = "manual" } = {}) {
   const runResult = await pool.query(`insert into fin_batch_run (batch_id,run_source) values ($1,$2) returning id`, [id, source]);
   const runId = runResult.rows[0].id;
   state.set(id, { ...state.get(id), running: true, lastStartedAt: startedAt, lastError: "", lastWarning: "" });
+  await appLog.info("batch.started", { message: `${batch.name} started`, batchId: id, runId, source, requestId });
   try {
     const result = await batch.run();
     const lastWarning = Object.entries(result?.sourceErrors || {}).filter(([, message]) => message).map(([source, message]) => `${source.toUpperCase()}: ${message}`).join("; ");
     state.set(id, { running: false, lastStartedAt: startedAt, lastCompletedAt: new Date().toISOString(), lastError: "", lastWarning });
     await pool.query(`update fin_batch_run set run_status='success',finished_at=now(),duration_ms=$2,result=$3::jsonb where id=$1`,
       [runId, Date.now() - new Date(startedAt).getTime(), JSON.stringify(result || {})]);
-    if (Number(result?.failed || 0) > 0) appLog.warn("batch.partial_failure", { message: `${batch.name} completed with failures`, batchId: id, failures: result.failures || [], result });
+    await appLog.info("batch.completed", { message: `${batch.name} completed`, batchId: id, runId, source, requestId,
+      durationMs: Date.now() - new Date(startedAt).getTime(),
+      users: result?.users, updated: result?.updated, failed: result?.failed, checked: result?.checked });
+    if (Number(result?.failed || 0) > 0) await appLog.warn("batch.partial_failure", { message: `${batch.name} completed with failures`, batchId: id, failures: result.failures || [], result });
     return { found: true, accepted: true, result };
   } catch (error) {
     state.set(id, { running: false, lastStartedAt: startedAt, lastCompletedAt: new Date().toISOString(), lastError: error.message, lastWarning: "" });
     await pool.query(`update fin_batch_run set run_status='failed',finished_at=now(),duration_ms=$2,error_message=$3 where id=$1`,
       [runId, Date.now() - new Date(startedAt).getTime(), error.message]).catch(() => {});
-    appLog.error("batch.failed", { message: error.message, batchId: id, source });
+    await appLog.error("batch.failed", { message: error.message, batchId: id, runId, source, requestId,
+      durationMs: Date.now() - new Date(startedAt).getTime(), stack: error.stack });
     throw error;
   }
 }

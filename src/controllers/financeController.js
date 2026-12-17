@@ -458,6 +458,8 @@ export async function sellHolding(request, response, next) {
 }
 
 export async function refreshAllFinanceQuotesForUser(userId) {
+  const startedAt = Date.now();
+  await appLog.info("finance.quote_sync.started", { userId, message: "Finance quote refresh started" });
   const assetResult = await pool.query(
     `with asset_quantities as (
        select asset_id,
@@ -487,8 +489,8 @@ export async function refreshAllFinanceQuotesForUser(userId) {
     exchange: syncAssets[index]?.exchange,
     error: quote?.error || "Quote unavailable",
   })).filter(Boolean);
-  if (failures.length) appLog.warn("finance.quote_sync_partial", { userId, message: `${failures.length} market quote(s) failed`, failures });
-  return {
+  if (failures.length) await appLog.warn("finance.quote_sync_partial", { userId, message: `${failures.length} market quote(s) failed`, failures });
+  const result = {
     ok: true,
     updated,
     failed,
@@ -500,6 +502,17 @@ export async function refreshAllFinanceQuotesForUser(userId) {
     provider: settings.financeQuoteProvider,
     syncedAt: new Date().toISOString(),
   };
+  await appLog.info(failures.length ? "finance.quote_sync.completed_with_failures" : "finance.quote_sync.completed", {
+    userId,
+    message: `Finance quote refresh completed: ${updated} updated, ${failures.length} failed`,
+    durationMs: Date.now() - startedAt,
+    updated,
+    failed,
+    checked: quotes.length,
+    skipped: result.skipped,
+    provider: result.provider,
+  });
+  return result;
 }
 
 export async function refreshAllFinanceQuotesForAllUsers() {
@@ -730,8 +743,50 @@ function assertValidTransactionSequence(transactions, assetLabel) {
 
 async function refreshAssetQuotes(userId, assets, provider) {
   const targets = assets.filter((asset) => asset.symbol && asset.exchange).map((asset) => ({ symbol: asset.symbol, exchange: asset.exchange, name: asset.stockName || asset.name }));
-  const quotes = await getMarketFinanceQuotes(targets, provider);
+  console.info(JSON.stringify({ event: "finance.quote_sync.assets_started", userId, total: targets.length, provider, at: new Date().toISOString() }));
+  await appLog.info("finance.quote_sync.assets_started", {
+    userId, total: targets.length, provider, message: `Refreshing ${targets.length} finance quote(s)`,
+  });
+  const quotes = await getMarketFinanceQuotes(targets, provider, {
+    onProgress: async (progress) => {
+      const meta = {
+        userId,
+        assetIndex: progress.index,
+        totalAssets: progress.total,
+        symbol: progress.ticker.symbol,
+        exchange: progress.ticker.exchange,
+        provider: progress.provider,
+        durationMs: progress.durationMs,
+        price: progress.price,
+        quoteSource: progress.quoteSource,
+        fallbackReason: progress.fallbackReason,
+        error: progress.error,
+        message: progress.phase === "started"
+          ? `Fetching quote ${progress.index}/${progress.total} for ${progress.ticker.symbol}:${progress.ticker.exchange}`
+          : `Quote ${progress.index}/${progress.total} ${progress.phase} for ${progress.ticker.symbol}:${progress.ticker.exchange}`,
+      };
+      console.info(JSON.stringify({ event: `finance.quote_sync.asset_${progress.phase}`, ...meta, at: new Date().toISOString() }));
+      const level = progress.phase === "failed" ? "warn" : "info";
+      await appLog[level](`finance.quote_sync.asset_${progress.phase}`, meta);
+    },
+  });
+  const persistStartedAt = Date.now();
+  console.info(JSON.stringify({ event: "finance.quote_sync.persist_started", userId, total: quotes.filter((quote) => quote?.price).length, at: new Date().toISOString() }));
+  await appLog.info("finance.quote_sync.persist_started", {
+    userId,
+    total: quotes.filter((quote) => quote?.price).length,
+    message: "Persisting fetched finance quotes",
+  });
   await Promise.all(quotes.map((quote, index) => quote?.price ? persistAssetQuote(userId, assets[index].id, quote) : null));
+  const persisted = quotes.filter((quote) => quote?.price).length;
+  const persistMeta = {
+    userId,
+    updated: persisted,
+    durationMs: Date.now() - persistStartedAt,
+    message: `Persisted ${persisted} finance quote(s)`,
+  };
+  console.info(JSON.stringify({ event: "finance.quote_sync.persist_completed", ...persistMeta, at: new Date().toISOString() }));
+  await appLog.info("finance.quote_sync.persist_completed", persistMeta);
   quotes.forEach((quote, index) => {
     if (quote?.price) {
       assets[index].lastPrice = quote.price;
