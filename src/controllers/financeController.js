@@ -458,6 +458,9 @@ export async function sellHolding(request, response, next) {
 }
 
 export async function refreshAllFinanceQuotesForUser(userId) {
+  const startedAt = Date.now();
+  console.info("[Finance quote refresh] user started", { userId, startedAt: new Date(startedAt).toISOString() });
+  const queryStartedAt = Date.now();
   const assetResult = await pool.query(
     `with asset_quantities as (
        select asset_id,
@@ -473,11 +476,37 @@ export async function refreshAllFinanceQuotesForUser(userId) {
       order by a.updated_at desc`,
     [userId],
   );
+  console.info("[Finance quote refresh] assets loaded", {
+    userId,
+    durationMs: Date.now() - queryStartedAt,
+    assets: assetResult.rowCount,
+  });
   const allAssets = assetResult.rows.filter((row) => Number(row.netQuantity) > 0).map(normalizeAsset).filter((asset) => asset.symbol && asset.exchange);
   const assets = allAssets.filter((asset) => !isOptionsSector(asset));
   const syncAssets = assets.filter((asset) => !asset.skipQuoteSync);
+  console.info("[Finance quote refresh] assets selected", {
+    userId,
+    heldAssets: allAssets.length,
+    optionsSkipped: allAssets.length - assets.length,
+    userSkipped: assets.length - syncAssets.length,
+    quotesToFetch: syncAssets.length,
+  });
+  const settingsStartedAt = Date.now();
   const settings = await getFinanceSettings();
+  console.info("[Finance quote refresh] settings loaded", {
+    userId,
+    durationMs: Date.now() - settingsStartedAt,
+    provider: settings.financeQuoteProvider,
+  });
+  const quotesStartedAt = Date.now();
   const quotes = await refreshAssetQuotes(userId, syncAssets, settings.financeQuoteProvider);
+  console.info("[Finance quote refresh] quotes fetched and saved", {
+    userId,
+    durationMs: Date.now() - quotesStartedAt,
+    checked: quotes.length,
+    updated: quotes.filter((quote) => quote?.price).length,
+    failed: quotes.filter((quote) => !quote?.price).length,
+  });
   const updated = quotes.filter((quote) => quote?.price).length;
   const failed = quotes.length - updated;
   const failures = quotes.map((quote, index) => quote?.price ? null : ({
@@ -488,6 +517,12 @@ export async function refreshAllFinanceQuotesForUser(userId) {
     error: quote?.error || "Quote unavailable",
   })).filter(Boolean);
   if (failures.length) appLog.warn("finance.quote_sync_partial", { userId, message: `${failures.length} market quote(s) failed`, failures });
+  console.info("[Finance quote refresh] user completed", {
+    userId,
+    durationMs: Date.now() - startedAt,
+    updated,
+    failed,
+  });
   return {
     ok: true,
     updated,
@@ -503,12 +538,18 @@ export async function refreshAllFinanceQuotesForUser(userId) {
 }
 
 export async function refreshAllFinanceQuotesForAllUsers() {
+  const startedAt = Date.now();
   const userResult = await pool.query("select distinct user_id::text as id from fin_asset order by id");
+  console.info("[Finance quote batch] users loaded", { users: userResult.rowCount });
   const results = [];
-  for (const row of userResult.rows) {
+  for (const [index, row] of userResult.rows.entries()) {
+    console.info("[Finance quote batch] user started", { userId: row.id, user: index + 1, users: userResult.rowCount });
+    const userStartedAt = Date.now();
     const result = await refreshAllFinanceQuotesForUser(row.id);
     results.push({ ...result, userId: row.id });
+    console.info("[Finance quote batch] user completed", { userId: row.id, user: index + 1, users: userResult.rowCount, durationMs: Date.now() - userStartedAt, checked: result.checked, updated: result.updated, failed: result.failed });
   }
+  console.info("[Finance quote batch] completed", { users: results.length, durationMs: Date.now() - startedAt, checked: results.reduce((total, item) => total + item.checked, 0), updated: results.reduce((total, item) => total + item.updated, 0), failed: results.reduce((total, item) => total + item.failed, 0) });
   return {
     users: results.length,
     updated: results.reduce((total, item) => total + item.updated, 0),
@@ -730,8 +771,21 @@ function assertValidTransactionSequence(transactions, assetLabel) {
 
 async function refreshAssetQuotes(userId, assets, provider) {
   const targets = assets.filter((asset) => asset.symbol && asset.exchange).map((asset) => ({ symbol: asset.symbol, exchange: asset.exchange, name: asset.stockName || asset.name }));
+  const fetchStartedAt = Date.now();
   const quotes = await getMarketFinanceQuotes(targets, provider);
+  console.info("[Finance quote refresh] provider requests completed", {
+    userId,
+    provider,
+    durationMs: Date.now() - fetchStartedAt,
+    checked: quotes.length,
+  });
+  const persistStartedAt = Date.now();
   await Promise.all(quotes.map((quote, index) => quote?.price ? persistAssetQuote(userId, assets[index].id, quote) : null));
+  console.info("[Finance quote refresh] quote persistence completed", {
+    userId,
+    durationMs: Date.now() - persistStartedAt,
+    updated: quotes.filter((quote) => quote?.price).length,
+  });
   quotes.forEach((quote, index) => {
     if (quote?.price) {
       assets[index].lastPrice = quote.price;

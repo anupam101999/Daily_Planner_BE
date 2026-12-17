@@ -9,22 +9,44 @@ let nseCookieAt = 0;
 export async function getMarketFinanceQuotes(tickers, provider = "nse") {
   const source = normalizeProvider(provider);
   const quotes = [];
+  const batchStartedAt = Date.now();
+  console.info("[Market quotes] batch started", { provider: source, tickers: tickers.length, requestDelayMs: quoteRequestDelayMs });
 
-  for (const ticker of tickers) {
+  for (const [index, ticker] of tickers.entries()) {
+    const tickerStartedAt = Date.now();
+    let quote;
     try {
-      quotes.push(await getMarketFinanceQuote(ticker.symbol, ticker.exchange, source, { name: ticker.name }));
+      quote = await getMarketFinanceQuote(ticker.symbol, ticker.exchange, source, { name: ticker.name });
     } catch (error) {
-      quotes.push({
+      quote = {
         symbol: normalizeTickerPart(ticker.symbol),
         exchange: normalizeTickerPart(ticker.exchange || ""),
         error: error?.message || "Quote unavailable",
         source: sourceLabel(source),
         fetchedAt: new Date().toISOString(),
-      });
+      };
     }
+    quotes.push(quote);
+    console.info("[Market quotes] ticker completed", {
+      provider: source,
+      ticker: `${ticker.symbol}:${ticker.exchange}`,
+      progress: `${index + 1}/${tickers.length}`,
+      durationMs: Date.now() - tickerStartedAt,
+      ok: Boolean(quote?.price),
+      quoteSource: quote?.source || sourceLabel(source),
+      error: quote?.error,
+    });
     if (quoteRequestDelayMs > 0) await delay(quoteRequestDelayMs);
   }
 
+  console.info("[Market quotes] batch completed", {
+    provider: source,
+    tickers: tickers.length,
+    durationMs: Date.now() - batchStartedAt,
+    requestDelayMs: quoteRequestDelayMs,
+    updated: quotes.filter((quote) => quote?.price).length,
+    failed: quotes.filter((quote) => !quote?.price).length,
+  });
   return quotes;
 }
 
