@@ -1,6 +1,8 @@
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-process.env.IMPER_CACHE_DIR ||= path.resolve(process.cwd(), ".cache", "impers");
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+process.env.IMPER_CACHE_DIR ||= path.join(projectRoot, "node_modules", ".cache", "impers");
 const { Session, isUsingImpersonate, resolveLibcurlPath } = await import("impers");
 
 const quoteCache = new Map();
