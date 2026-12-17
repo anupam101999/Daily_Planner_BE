@@ -11,6 +11,7 @@ import {
   getLedgerFeature,
   getProfitFeature,
   sellHolding,
+  searchFinanceInstrumentOptions,
   syncFinanceQuotes,
   updateHolding,
   updateTransaction,
@@ -22,6 +23,7 @@ const router = Router();
 router.get("/overview", getFinanceOverview);
 router.get("/analytics", getAnalyticsFeature);
 router.get("/assets/held", getHeldStockOptions);
+router.get("/instruments/search", searchFinanceInstrumentOptions);
 router.get("/holdings", getHoldingsFeature);
 router.get("/profit", getProfitFeature);
 router.get("/ledger", getLedgerFeature);

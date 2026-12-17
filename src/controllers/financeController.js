@@ -2,6 +2,7 @@ import { pool } from "../config/database.js";
 import { getNiftyBenchmark } from "../services/googleFinanceService.js";
 import { getMarketFinanceQuotes } from "../services/marketQuoteService.js";
 import { getFinanceSettings } from "../services/financeSettingsService.js";
+import { searchFinanceInstruments } from "../services/financeInstrumentSearchService.js";
 import { appLog } from "../services/appLogService.js";
 import { buildClosedTrades, buildPosition, validateTransactionSequence } from "../services/financePositionService.js";
 
@@ -306,6 +307,15 @@ export async function getHeldStockOptions(request, response, next) {
         quantity: number(row.quantity),
       })),
     });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function searchFinanceInstrumentOptions(request, response, next) {
+  try {
+    const instruments = await searchFinanceInstruments(request.query.q);
+    response.json({ instruments });
   } catch (error) {
     next(error);
   }
