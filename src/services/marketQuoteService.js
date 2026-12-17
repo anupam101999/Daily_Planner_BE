@@ -126,7 +126,7 @@ async function getNseFinanceQuote(symbol, exchange) {
 function getNseSession() {
   if (!nseSession) {
     nseSession = new Session({
-      impersonate: "chrome",
+      impersonate: "chrome136",
       timeout: 15,
       connectTimeout: 10,
       headers: { "Accept-Language": "en-US,en;q=0.9" },
