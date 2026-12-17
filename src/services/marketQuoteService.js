@@ -1,4 +1,7 @@
-import { Session } from "impers";
+import path from "node:path";
+
+process.env.IMPER_CACHE_DIR ||= path.resolve(process.cwd(), ".cache", "impers");
+const { Session, isUsingImpersonate, resolveLibcurlPath } = await import("impers");
 
 const quoteCache = new Map();
 const quoteCacheMs = Number(process.env.FIN_QUOTE_CACHE_MS || 60_000);
@@ -7,6 +10,7 @@ const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 
 let nseSession;
 let nseBootstrapped = false;
 let nseBootstrapPromise;
+let nseImpersonationSupportPromise;
 
 export async function getMarketFinanceQuotes(tickers, provider = "nse", { onProgress } = {}) {
   const source = normalizeProvider(provider);
@@ -123,7 +127,15 @@ async function getNseFinanceQuote(symbol, exchange) {
   };
 }
 
-function getNseSession() {
+async function getNseSession() {
+  if (!nseImpersonationSupportPromise) {
+    nseImpersonationSupportPromise = isUsingImpersonate().then(async (supported) => {
+      if (!supported) {
+        throw new Error(`curl-impersonate native library is unavailable (loaded ${await resolveLibcurlPath()})`);
+      }
+    });
+  }
+  await nseImpersonationSupportPromise;
   if (!nseSession) {
     nseSession = new Session({
       impersonate: "chrome136",

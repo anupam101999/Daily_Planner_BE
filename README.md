@@ -54,7 +54,7 @@ Use `DB_SSL=false` for a local PostgreSQL server. For an external provider such 
 
 ```text
 Language: Node
-Build Command: npm install
+Build Command: npm install && npm run prepare:impers
 Start Command: npm start
 Health Check Path: /api/health
 ```
@@ -74,7 +74,7 @@ DB_POOL_MAX=5
 DB_CONNECTION_TIMEOUT_MS=5000
 ```
 
-The NSE quote provider uses the Node.js `impers` client to send Chrome-impersonated requests and reuse its cookie session.
+The NSE quote provider uses the Node.js `impers` client to send Chrome-impersonated requests and reuse its cookie session. The build command also downloads and verifies the native impersonation library so the app cannot silently fall back to standard libcurl.
 
 Do not set `PORT`; Render provides it automatically. After deployment, verify the API at:
 

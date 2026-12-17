@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node --watch src/config/server.js",
     "start": "node src/config/server.js",
+    "prepare:impers": "node scripts/prepare-impers.js",
     "test": "node --test test",
     "load:test": "node load-tests/planner-load-test.js"
   },
